@@ -1,0 +1,19 @@
+# Dependencies & builds
+node_modules/
+frontend/dist/
+backend/target/
+*.log
+
+# Environment & secrets
+.env
+*.pem
+*.key
+*.crt
+deploy/nginx/certs/
+
+# IDE
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

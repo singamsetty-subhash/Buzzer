@@ -47,6 +47,8 @@ public class BuzzerEngineService {
     private final BuzzerEventRepository eventRepository;
     private final BuzzerSessionRepository sessionRepository;
     private final UserRepository userRepository;
+    private final AdminActionRepository adminActionRepository;
+    private final ActivityLogRepository activityLogRepository;
     private final CompetitionService competitionService;
     private final AuditService auditService;
     private final EventSequenceGenerator sequenceGenerator;
@@ -67,6 +69,8 @@ public class BuzzerEngineService {
             BuzzerEventRepository eventRepository,
             BuzzerSessionRepository sessionRepository,
             UserRepository userRepository,
+            AdminActionRepository adminActionRepository,
+            ActivityLogRepository activityLogRepository,
             CompetitionService competitionService,
             AuditService auditService,
             EventSequenceGenerator sequenceGenerator,
@@ -83,6 +87,8 @@ public class BuzzerEngineService {
         this.eventRepository = eventRepository;
         this.sessionRepository = sessionRepository;
         this.userRepository = userRepository;
+        this.adminActionRepository = adminActionRepository;
+        this.activityLogRepository = activityLogRepository;
         this.competitionService = competitionService;
         this.auditService = auditService;
         this.sequenceGenerator = sequenceGenerator;
@@ -242,6 +248,87 @@ public class BuzzerEngineService {
 
         broadcastStateAndParticipants(state, "RESET_ROUND");
         return state;
+    }
+
+    // -------------------------------------------------------------------------
+    // ADMIN DELETE OPERATIONS (ROUND & PARTICIPANT)
+    // -------------------------------------------------------------------------
+
+    public void deleteRound(Long roundId, Long adminId, String adminName) {
+        withRoundLock(roundId, () -> {
+            txTemplate.executeWithoutResult(tx -> {
+                Round round = competitionService.getRoundOrThrow(roundId);
+                Competition comp = round.getCompetition();
+                Long compId = comp.getId();
+                int roundNum = round.getRoundNumber();
+                String roundName = round.getName();
+
+                // Detach active_round_id before deleting the round row
+                if (roundId.equals(comp.getActiveRoundId())) {
+                    comp.setActiveRoundId(null);
+                    competitionRepository.save(comp);
+                }
+
+                // Clear dependent rows cleanly (no FK violations)
+                adminActionRepository.detachRound(roundId);
+                eventRepository.deleteByRoundId(roundId);
+                sessionRepository.deleteByRoundId(roundId);
+                buzzerStatusRepository.deleteByRoundId(roundId);
+                roundRepository.delete(round);
+
+                // Reassign active round to the latest remaining round if available
+                if (comp.getActiveRoundId() == null) {
+                    List<Round> remaining = roundRepository.findByCompetitionIdOrderByRoundNumberAsc(compId);
+                    if (!remaining.isEmpty()) {
+                        comp.setActiveRoundId(remaining.get(remaining.size() - 1).getId());
+                        competitionRepository.save(comp);
+                    }
+                }
+
+                auditService.recordAdminAction(adminId, adminName, compId, null, null,
+                        AdminActionType.DELETE_ROUND,
+                        "Deleted Round " + roundNum + ": " + roundName + " (id=" + roundId + ")");
+            });
+            return null;
+        });
+        roundLocks.remove(roundId);
+        broadcaster.broadcast("/topic/buzzer/round", Map.of("type", "ROUND_DELETED", "roundId", roundId));
+    }
+
+    @Transactional
+    public void deleteParticipant(Long userId, Long adminId, String adminName) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "Participant not found"));
+        if (user.getRole() != null && user.getRole().getName() == RoleName.ROLE_ADMIN) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "CANNOT_DELETE_ADMIN", "Administrator accounts cannot be deleted here");
+        }
+        ParticipantProfile profile = profileRepository.findByUserId(userId).orElse(null);
+        String displayName = user.getFullName();
+        String email = user.getEmail();
+        String studentId = profile != null ? profile.getStudentId() : "N/A";
+
+        // Detach/reassign all foreign key references cleanly before deleting the user
+        adminActionRepository.detachTargetUser(userId);
+        adminActionRepository.reassignAdminUser(userId, adminId);
+        activityLogRepository.detachActorUser(userId);
+        eventRepository.deleteByUserId(userId);
+        sessionRepository.deleteByUserId(userId);
+        buzzerStatusRepository.deleteByUserId(userId);
+        compParticipantRepository.deleteByUserId(userId);
+        if (profile != null) {
+            profileRepository.delete(profile);
+        }
+        userRepository.delete(user);
+
+        auditService.recordAdminAction(adminId, adminName, null, null, null,
+                AdminActionType.DELETE_PARTICIPANT,
+                "Deleted participant " + displayName + " (" + studentId + ", " + email + ")");
+
+        broadcaster.sendToUser(email, "/queue/notifications", Map.of(
+                "type", "ACCOUNT_DELETED",
+                "message", "Your participant account has been removed by the administrator."
+        ));
+        broadcaster.broadcast("/topic/buzzer/participants", Map.of("type", "DELETED", "userId", userId));
     }
 
     // -------------------------------------------------------------------------

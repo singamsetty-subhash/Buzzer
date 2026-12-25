@@ -117,6 +117,14 @@ public class AdminController {
         return ResponseEntity.ok(buzzerEngineService.getEvents(roundId, userId, null, page, size));
     }
 
+    @DeleteMapping("/participants/{userId}")
+    public ResponseEntity<Map<String, Object>> deleteParticipant(
+            @PathVariable Long userId,
+            @AuthenticationPrincipal CustomUserDetails admin) {
+        buzzerEngineService.deleteParticipant(userId, admin.getId(), admin.getFullName());
+        return ResponseEntity.ok(Map.of("ok", true, "deletedUserId", userId));
+    }
+
     // --- Competitions & Rounds ---
 
     @GetMapping("/competitions")
@@ -174,6 +182,14 @@ public class AdminController {
             @Valid @RequestBody UpdateRoundModeRequest req,
             @AuthenticationPrincipal CustomUserDetails admin) {
         return ResponseEntity.ok(competitionService.updateRoundMode(roundId, req, admin.getId(), admin.getFullName()));
+    }
+
+    @DeleteMapping("/rounds/{roundId}")
+    public ResponseEntity<Map<String, Object>> deleteRound(
+            @PathVariable Long roundId,
+            @AuthenticationPrincipal CustomUserDetails admin) {
+        buzzerEngineService.deleteRound(roundId, admin.getId(), admin.getFullName());
+        return ResponseEntity.ok(Map.of("ok", true, "deletedRoundId", roundId));
     }
 
     // --- Global Buzzer Controls ---

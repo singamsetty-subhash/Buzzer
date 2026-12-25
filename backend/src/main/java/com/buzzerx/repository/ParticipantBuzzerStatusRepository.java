@@ -36,4 +36,12 @@ public interface ParticipantBuzzerStatusRepository extends JpaRepository<Partici
         WHERE s.roundId = :roundId
         """)
     int resetForNewCycle(@Param("roundId") Long roundId);
+
+    @Modifying(flushAutomatically = true)
+    @Query("DELETE FROM ParticipantBuzzerStatus s WHERE s.roundId = :roundId")
+    int deleteByRoundId(@Param("roundId") Long roundId);
+
+    @Modifying(flushAutomatically = true)
+    @Query("DELETE FROM ParticipantBuzzerStatus s WHERE s.userId = :userId")
+    int deleteByUserId(@Param("userId") Long userId);
 }

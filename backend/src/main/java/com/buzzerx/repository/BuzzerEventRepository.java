@@ -5,6 +5,7 @@ import com.buzzerx.entity.BuzzerEvent;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import java.util.List;
@@ -60,4 +61,12 @@ public interface BuzzerEventRepository extends JpaRepository<BuzzerEvent, Long> 
                  SUM(CASE WHEN e.roundPressSequence = 1 THEN 1 ELSE 0 END) DESC
         """)
     List<Object[]> aggregateParticipantStats(@Param("roundId") Long roundId);
+
+    @Modifying(flushAutomatically = true)
+    @Query("DELETE FROM BuzzerEvent e WHERE e.roundId = :roundId")
+    int deleteByRoundId(@Param("roundId") Long roundId);
+
+    @Modifying(flushAutomatically = true)
+    @Query("DELETE FROM BuzzerEvent e WHERE e.userId = :userId")
+    int deleteByUserId(@Param("userId") Long userId);
 }

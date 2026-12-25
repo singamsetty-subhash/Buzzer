@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Zap, LogOut, Power, PowerOff, RotateCcw, Users, Trophy, Activity, BarChart3,
-  Clock, Search, CheckCircle, XCircle, Ban, ShieldCheck, History, ArrowUpDown, X,
+  Clock, Search, CheckCircle, XCircle, Ban, ShieldCheck, History, ArrowUpDown, X, Trash2,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -18,7 +18,7 @@ import { CompetitionsTab } from '../components/admin/CompetitionsTab';
 import { AnalyticsTab } from '../components/admin/AnalyticsTab';
 import { EventsTab } from '../components/admin/EventsTab';
 
-type Tab = 'dashboard' | 'competitions' | 'events' | 'analytics';
+type Tab = 'dashboard' | 'participants' | 'competitions' | 'events' | 'analytics';
 
 export function AdminDashboardPage() {
   const { user, token, logout } = useAuth();
@@ -175,7 +175,11 @@ export function AdminDashboardPage() {
       scheduleTableRefresh();
     },
     onRoundChange: (msg) => {
-      if (msg && typeof msg.buzzerEnabled === 'boolean') {
+      if (msg && msg.type === 'ROUND_DELETED') {
+        if (activeRoundId === msg.roundId) setActiveRoundId(null);
+        loadCompetitionsAndRounds(selectedCompId);
+        loadDashboard(null);
+      } else if (msg && typeof msg.buzzerEnabled === 'boolean') {
         applyAdminState(msg);
       } else {
         loadCompetitionsAndRounds(selectedCompId);
@@ -242,6 +246,19 @@ export function AdminDashboardPage() {
     }
   };
 
+  const handleDeleteParticipant = async (row: ParticipantRow) => {
+    if (!window.confirm(`Delete participant "${row.fullName}" (${row.studentId})?\n\nThis will permanently remove their account and buzzer records.`)) {
+      return;
+    }
+    try {
+      await api.delete(`/admin/participants/${row.userId}`);
+      await Promise.all([loadDashboard(), loadParticipants()]);
+      showToast(`Deleted participant "${row.fullName}"`);
+    } catch (err: any) {
+      showToast(err.response?.data?.message || 'Failed to delete participant', true);
+    }
+  };
+
   const openHistory = async (row: ParticipantRow) => {
     const { data } = await api.get<PageResponse<BuzzerEventDto>>(`/admin/participants/${row.userId}/history`, {
       params: { size: 50 },
@@ -280,6 +297,7 @@ export function AdminDashboardPage() {
 
             <nav className="hidden md:flex items-center gap-1">
               <NavTab active={tab === 'dashboard'} onClick={() => setTab('dashboard')} icon={<Activity className="w-4 h-4" />} label="Live Control" />
+              <NavTab active={tab === 'participants'} onClick={() => setTab('participants')} icon={<Users className="w-4 h-4" />} label="Participants" />
               <NavTab active={tab === 'competitions'} onClick={() => setTab('competitions')} icon={<Trophy className="w-4 h-4" />} label="Competitions & Rounds" />
               <NavTab active={tab === 'events'} onClick={() => setTab('events')} icon={<Clock className="w-4 h-4" />} label="Events & Timestamps" />
               <NavTab active={tab === 'analytics'} onClick={() => setTab('analytics')} icon={<BarChart3 className="w-4 h-4" />} label="Analytics & Reports" />
@@ -300,6 +318,7 @@ export function AdminDashboardPage() {
         {/* Mobile Tabs */}
         <div className="md:hidden flex overflow-x-auto gap-1 px-4 pb-2 border-t border-navy-800 pt-2">
           <NavTab active={tab === 'dashboard'} onClick={() => setTab('dashboard')} icon={<Activity className="w-3.5 h-3.5" />} label="Control" />
+          <NavTab active={tab === 'participants'} onClick={() => setTab('participants')} icon={<Users className="w-3.5 h-3.5" />} label="Participants" />
           <NavTab active={tab === 'competitions'} onClick={() => setTab('competitions')} icon={<Trophy className="w-3.5 h-3.5" />} label="Rounds" />
           <NavTab active={tab === 'events'} onClick={() => setTab('events')} icon={<Clock className="w-3.5 h-3.5" />} label="Events" />
           <NavTab active={tab === 'analytics'} onClick={() => setTab('analytics')} icon={<BarChart3 className="w-3.5 h-3.5" />} label="Reports" />
@@ -387,7 +406,22 @@ export function AdminDashboardPage() {
 
             {/* KPI Cards */}
             <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
-              <KpiCard label="Total Registered" value={summary?.totalRegistered ?? 0} icon={<Users className="w-4 h-4 text-blue-400" />} />
+              <button
+                type="button"
+                onClick={() => { setPage(0); setTab('participants'); }}
+                className="text-left bg-navy-900 hover:bg-navy-800 border border-navy-700 hover:border-blue-500/60 rounded-2xl p-4 transition group"
+              >
+                <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+                  <span>Total Registered</span>
+                  <Users className="w-4 h-4 text-blue-400" />
+                </div>
+                <div className="text-2xl sm:text-3xl font-extrabold font-mono mt-1.5 text-white">
+                  {summary?.totalRegistered ?? 0}
+                </div>
+                <div className="text-[11px] text-blue-400 group-hover:text-blue-300 font-semibold mt-1">
+                  View all participants →
+                </div>
+              </button>
               <KpiCard label="Approved" value={summary?.approvedParticipants ?? 0} accent="text-emerald-400" />
               <KpiCard label="Active (Eligible)" value={summary?.activeParticipants ?? 0} accent="text-cyan-400" />
               <KpiCard label="Blocked" value={summary?.blockedParticipants ?? 0} accent="text-rose-400" />
@@ -597,6 +631,13 @@ export function AdminDashboardPage() {
                               >
                                 <History className="w-3.5 h-3.5" />
                               </button>
+                              <button
+                                title="Delete Participant"
+                                onClick={() => handleDeleteParticipant(row)}
+                                className="p-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/40 text-rose-300 border border-rose-500/40"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
                             </div>
                           </td>
                         </tr>
@@ -617,6 +658,126 @@ export function AdminDashboardPage() {
               )}
             </section>
           </>
+        )}
+
+        {tab === 'participants' && (
+          <section className="bg-navy-900 border border-navy-700 rounded-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-navy-700 flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-bold text-white text-base flex items-center gap-2">
+                  <Users className="w-5 h-5 text-blue-400" /> All Registered Participants ({table.totalElements})
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  View, search, filter, block/enable, inspect history, or permanently delete registered participants.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={search}
+                    onChange={(e) => { setSearch(e.target.value); setPage(0); }}
+                    placeholder="Search name, ID, college, email..."
+                    className="pl-8 pr-3 py-1.5 rounded-lg bg-navy-950 border border-navy-700 text-xs text-white placeholder:text-slate-500 w-56"
+                  />
+                </div>
+                <select
+                  value={deptFilter}
+                  onChange={(e) => { setDeptFilter(e.target.value); setPage(0); }}
+                  className="px-3 py-1.5 rounded-lg bg-navy-950 border border-navy-700 text-xs text-slate-200"
+                >
+                  <option value="">All Departments</option>
+                  {departments.map((d) => <option key={d} value={d}>{d}</option>)}
+                </select>
+                <select
+                  value={statusFilter}
+                  onChange={(e) => { setStatusFilter(e.target.value as '' | AccountStatus); setPage(0); }}
+                  className="px-3 py-1.5 rounded-lg bg-navy-950 border border-navy-700 text-xs text-slate-200"
+                >
+                  <option value="">All Reg. Statuses</option>
+                  <option value="PENDING">Pending Approval</option>
+                  <option value="APPROVED">Approved</option>
+                  <option value="REJECTED">Rejected</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-navy-950/70 uppercase tracking-wider text-slate-400">
+                  <tr>
+                    <th className="text-left px-4 py-3">#</th>
+                    <SortTh label="Participant" col="name" onSort={toggleSort} />
+                    <SortTh label="Student ID" col="studentId" onSort={toggleSort} />
+                    <SortTh label="College / Dept" col="department" onSort={toggleSort} />
+                    <SortTh label="Reg Status" col="status" onSort={toggleSort} />
+                    <th className="text-left px-3 py-3">Accepted / Rejected</th>
+                    <th className="text-left px-3 py-3">Connection</th>
+                    <th className="text-right px-4 py-3">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-navy-800">
+                  {table.content.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="px-5 py-10 text-center text-slate-500">
+                        No registered participants found.
+                      </td>
+                    </tr>
+                  ) : (
+                    table.content.map((row) => (
+                      <tr key={row.userId} className="hover:bg-navy-800/40">
+                        <td className="px-4 py-3 font-mono text-slate-400">{row.serialNumber}</td>
+                        <td className="px-3 py-3">
+                          <div className="font-semibold text-white">{row.fullName}</div>
+                          <div className="text-[11px] text-slate-500">{row.email}</div>
+                        </td>
+                        <td className="px-3 py-3 font-mono text-slate-200">{row.studentId}</td>
+                        <td className="px-3 py-3 text-slate-300">
+                          <div>{row.department}</div>
+                          {row.college && <div className="text-[11px] text-slate-500">{row.college}</div>}
+                        </td>
+                        <td className="px-3 py-3"><RegStatusBadge status={row.registrationStatus} /></td>
+                        <td className="px-3 py-3 font-mono">
+                          <span className="text-emerald-400">{row.acceptedCount}</span>
+                          <span className="text-slate-600"> / </span>
+                          <span className="text-rose-400">{row.rejectedCount}</span>
+                        </td>
+                        <td className="px-3 py-3"><ConnectionBadge status={row.connectionStatus} /></td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              title="View Press History"
+                              onClick={() => openHistory(row)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-navy-800 hover:bg-navy-700 text-blue-300 border border-navy-600 text-[11px] font-semibold"
+                            >
+                              <History className="w-3 h-3" /> History
+                            </button>
+                            <button
+                              title="Delete Participant"
+                              onClick={() => handleDeleteParticipant(row)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600/40 text-rose-300 border border-rose-500/40 text-[11px] font-semibold"
+                            >
+                              <Trash2 className="w-3 h-3" /> Delete
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {table.totalPages > 1 && (
+              <div className="px-5 py-3 border-t border-navy-800 flex items-center justify-between text-xs text-slate-400">
+                <span>Page {table.page + 1} of {table.totalPages} · {table.totalElements} participants</span>
+                <div className="flex gap-2">
+                  <button disabled={page === 0} onClick={() => setPage((p) => p - 1)} className="px-3 py-1 rounded bg-navy-800 disabled:opacity-40">Prev</button>
+                  <button disabled={page + 1 >= table.totalPages} onClick={() => setPage((p) => p + 1)} className="px-3 py-1 rounded bg-navy-800 disabled:opacity-40">Next</button>
+                </div>
+              </div>
+            )}
+          </section>
         )}
 
         {tab === 'competitions' && (

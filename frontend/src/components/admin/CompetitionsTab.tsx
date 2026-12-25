@@ -1,5 +1,5 @@
 import { FormEvent, useState } from 'react';
-import { Plus, Play, Square, RotateCcw, Download, Trophy, Sliders } from 'lucide-react';
+import { Plus, Play, Square, RotateCcw, Download, Trophy, Sliders, Trash2 } from 'lucide-react';
 import { api, downloadAuthenticatedFile } from '../../api/client';
 import { BuzzerMode, Competition, Round } from '../../types';
 import { formatBuzzerMode, RoundStatusBadge } from '../StatusBadges';
@@ -81,6 +81,22 @@ export function CompetitionsTab({
       onToast(label);
     } catch (err: any) {
       onToast(err.response?.data?.message || `Action failed: ${label}`, true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteRound = async (r: Round) => {
+    if (!window.confirm(`Delete Round R${r.roundNumber}: "${r.name}"?\n\nThis will permanently remove this round and its recorded buzzer events.`)) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.delete(`/admin/rounds/${r.id}`);
+      await onRefresh();
+      onToast(`Deleted Round R${r.roundNumber}: "${r.name}"`);
+    } catch (err: any) {
+      onToast(err.response?.data?.message || 'Failed to delete round', true);
     } finally {
       setBusy(false);
     }
@@ -328,6 +344,14 @@ export function CompetitionsTab({
                           className="p-1.5 rounded-lg bg-navy-800 hover:bg-navy-700 border border-navy-600 text-slate-300"
                         >
                           <Download className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          disabled={busy}
+                          onClick={() => handleDeleteRound(r)}
+                          title="Delete Round"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 disabled:opacity-50 text-rose-300 text-xs font-semibold"
+                        >
+                          <Trash2 className="w-3 h-3" /> Delete
                         </button>
                       </div>
                     </td>

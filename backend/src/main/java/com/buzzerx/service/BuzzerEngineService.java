@@ -113,6 +113,12 @@ public class BuzzerEngineService {
             comp.setActiveRoundId(round.getId());
             competitionRepository.save(comp);
 
+            // If previous question auto-locked, advance to a fresh cycle so every participant can buzz again
+            boolean resetFromAutoLock = round.isAutoLocked();
+            if (resetFromAutoLock) {
+                round.setCycleNumber(round.getCycleNumber() + 1);
+            }
+
             round.setBuzzerEnabled(true);
             round.setAutoLocked(false);
             round.setLastEnabledAt(Instant.now());
@@ -157,6 +163,9 @@ public class BuzzerEngineService {
             if (!newStatuses.isEmpty()) buzzerStatusRepository.saveAll(newStatuses);
 
             Long compId = comp.getId();
+            if (resetFromAutoLock) {
+                buzzerStatusRepository.resetForNewCycle(round.getId());
+            }
             buzzerStatusRepository.bulkUpdateUnblockedUnpressedState(round.getId(), ParticipantBuzzerState.ENABLED);
             Competition freshComp = competitionRepository.findById(compId).orElse(comp);
 

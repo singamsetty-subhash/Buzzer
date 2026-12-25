@@ -746,13 +746,13 @@ public class BuzzerEngineService {
         ParticipantBuzzerState effectiveState;
         if (blocked) {
             effectiveState = ParticipantBuzzerState.BLOCKED;
+        } else if (!round.isBuzzerEnabled() || round.getStatus() != RoundStatus.OPEN || round.isAutoLocked()
+                || profile.getApprovalStatus() != AccountStatus.APPROVED) {
+            effectiveState = ParticipantBuzzerState.DISABLED;
         } else if (pressed) {
             effectiveState = ParticipantBuzzerState.PRESSED;
-        } else if (round.isBuzzerEnabled() && round.getStatus() == RoundStatus.OPEN && !round.isAutoLocked()
-                && profile.getApprovalStatus() == AccountStatus.APPROVED) {
-            effectiveState = ParticipantBuzzerState.ENABLED;
         } else {
-            effectiveState = ParticipantBuzzerState.DISABLED;
+            effectiveState = ParticipantBuzzerState.ENABLED;
         }
 
         String tsDisplay = (bs != null && bs.getLastServerEpochSeconds() != null && bs.getLastServerNanos() != null)

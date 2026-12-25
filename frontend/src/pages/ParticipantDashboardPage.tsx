@@ -131,32 +131,26 @@ export function ParticipantDashboardPage() {
 
       const cycleChanged = prev.roundId === state.roundId && state.cycleNumber !== prev.cycleNumber;
       const wasEnabled = prev.buzzerState === 'ENABLED';
+      const roundActive = state.buzzerEnabled && state.roundStatus === 'OPEN' && !state.autoLocked;
+      const alreadyPressedInCycle =
+        !cycleChanged && prev.roundId === state.roundId && (prev.myPressSequence != null || prev.buzzerState === 'PRESSED');
 
       let nextState = prev.buzzerState;
       if (prev.blocked) {
         nextState = 'BLOCKED';
-      } else if (cycleChanged || prev.roundId !== state.roundId) {
-        nextState =
-          state.buzzerEnabled && state.roundStatus === 'OPEN' && !state.autoLocked && prev.registrationStatus === 'APPROVED'
-            ? 'ENABLED'
-            : 'DISABLED';
-      } else if (prev.buzzerState === 'PRESSED') {
-        nextState = 'PRESSED';
-      } else if (
-        state.buzzerEnabled &&
-        state.roundStatus === 'OPEN' &&
-        !state.autoLocked &&
-        prev.registrationStatus === 'APPROVED'
-      ) {
-        nextState = 'ENABLED';
-      } else {
+      } else if (!roundActive || prev.registrationStatus !== 'APPROVED') {
+        // Always close the buzzer immediately when admin clicks STOP BUZZER / auto-locks / closes round
         nextState = 'DISABLED';
+      } else if (alreadyPressedInCycle) {
+        nextState = 'PRESSED';
+      } else {
+        nextState = 'ENABLED';
       }
 
       if (!wasEnabled && nextState === 'ENABLED' && soundEnabled) {
         playEnableChime();
       }
-      if (cycleChanged) {
+      if (cycleChanged || (!roundActive && prev.globalBuzzerEnabled)) {
         setBanner(null);
       }
 
@@ -479,8 +473,8 @@ export function ParticipantDashboardPage() {
             )}
           </button>
 
-          {/* Accepted Timestamp Confirmation */}
-          {dashboard?.myPressTimestampDisplay && effectiveState === 'PRESSED' && (
+          {/* Accepted Timestamp Confirmation (stays visible even after admin stops buzzer) */}
+          {dashboard?.myPressTimestampDisplay && (effectiveState === 'PRESSED' || effectiveState === 'DISABLED') && (
             <div className="mt-8 px-5 py-3 rounded-xl bg-navy-950/90 border border-emerald-500/30 text-center">
               <div className="text-[11px] uppercase tracking-wider text-slate-400">Official Server Receive Timestamp (UTC)</div>
               <div className="font-mono text-base sm:text-lg font-bold text-emerald-400 mt-0.5">

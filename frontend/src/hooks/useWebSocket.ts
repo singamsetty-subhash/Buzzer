@@ -37,7 +37,7 @@ export function useWebSocket({
       connectHeaders: {
         Authorization: `Bearer ${token}`,
       },
-      reconnectDelay: 2500,
+      reconnectDelay: 1000,
       heartbeatIncoming: 10000,
       heartbeatOutgoing: 10000,
       onConnect: () => {
@@ -102,7 +102,7 @@ export function useWebSocket({
       }
     };
     sendHb();
-    const id = window.setInterval(sendHb, 15000);
+    const id = window.setInterval(sendHb, 30000);
     return () => window.clearInterval(id);
   }, [connected, activeRoundId]);
 

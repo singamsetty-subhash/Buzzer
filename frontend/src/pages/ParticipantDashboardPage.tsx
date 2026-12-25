@@ -1,26 +1,62 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { LogOut, Zap, CheckCircle2, Ban, Clock, Volume2, VolumeX, ShieldAlert } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useWebSocket } from '../hooks/useWebSocket';
-import { BuzzerPressResponse, Competition, ParticipantDashboard, Round } from '../types';
+import {
+  BuzzerEventDto, BuzzerPressResponse, Competition, GlobalBuzzerState, ParticipantDashboard, Round,
+} from '../types';
 import { ConnectionBadge, formatBuzzerMode, RoundStatusBadge } from '../components/StatusBadges';
 
-function playBuzzerBeep(success: boolean) {
+let sharedAudioCtx: AudioContext | null = null;
+function getAudioContext(): AudioContext | null {
   try {
-    const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+    if (!sharedAudioCtx) {
+      const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+      if (Ctx) sharedAudioCtx = new Ctx();
+    }
+    if (sharedAudioCtx && sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+function playTone(freq: number, durationSec: number, type: OscillatorType = 'triangle', volume = 0.14) {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    osc.type = success ? 'triangle' : 'sawtooth';
-    osc.frequency.value = success ? 880 : 220;
-    gain.gain.value = 0.12;
+    osc.type = type;
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(volume, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + durationSec);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start();
-    osc.stop(ctx.currentTime + (success ? 0.16 : 0.25));
+    osc.stop(ctx.currentTime + durationSec);
   } catch {
     // AudioContext blocked or unavailable
   }
+}
+
+function playClickSound() {
+  playTone(580, 0.06, 'sine', 0.1);
+}
+
+function playBuzzerBeep(success: boolean) {
+  if (success) {
+    playTone(880, 0.18, 'triangle', 0.16);
+  } else {
+    playTone(220, 0.22, 'sawtooth', 0.12);
+  }
+}
+
+function playEnableChime() {
+  playTone(660, 0.09, 'sine', 0.09);
 }
 
 function generateIdempotencyKey(): string {
@@ -35,8 +71,11 @@ export function ParticipantDashboardPage() {
   const [selectedRoundId, setSelectedRoundId] = useState<number | null>(null);
   const [dashboard, setDashboard] = useState<ParticipantDashboard | null>(null);
   const [pending, setPending] = useState(false);
+  const [pressFlash, setPressFlash] = useState(false);
   const [banner, setBanner] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const selectedRoundIdRef = useRef<number | null>(null);
+  selectedRoundIdRef.current = selectedRoundId;
 
   const loadDashboard = useCallback(async (roundId?: number | null) => {
     try {
@@ -71,31 +110,122 @@ export function ParticipantDashboardPage() {
     loadDashboard();
   }, [loadCompetitions, loadDashboard]);
 
+  // Apply pushed GlobalBuzzerState immediately with ZERO HTTP round-trip!
+  const applyLiveState = useCallback((state: GlobalBuzzerState) => {
+    if (!state || typeof state.buzzerEnabled !== 'boolean') return;
+    setDashboard((prev) => {
+      if (!prev) {
+        loadDashboard(state.roundId ?? selectedRoundIdRef.current);
+        return prev;
+      }
+      // If a brand new round was activated and student isn't locked onto a different one
+      const isSameRound = !prev.roundId || !state.roundId || prev.roundId === state.roundId;
+      if (!isSameRound) {
+        // Still switch smoothly when admin opens/enables a round
+        if (state.buzzerEnabled && state.roundId) {
+          setSelectedRoundId(state.roundId);
+        } else {
+          return prev;
+        }
+      }
+
+      const cycleChanged = prev.roundId === state.roundId && state.cycleNumber !== prev.cycleNumber;
+      const wasEnabled = prev.buzzerState === 'ENABLED';
+
+      let nextState = prev.buzzerState;
+      if (prev.blocked) {
+        nextState = 'BLOCKED';
+      } else if (cycleChanged || prev.roundId !== state.roundId) {
+        nextState =
+          state.buzzerEnabled && state.roundStatus === 'OPEN' && !state.autoLocked && prev.registrationStatus === 'APPROVED'
+            ? 'ENABLED'
+            : 'DISABLED';
+      } else if (prev.buzzerState === 'PRESSED') {
+        nextState = 'PRESSED';
+      } else if (
+        state.buzzerEnabled &&
+        state.roundStatus === 'OPEN' &&
+        !state.autoLocked &&
+        prev.registrationStatus === 'APPROVED'
+      ) {
+        nextState = 'ENABLED';
+      } else {
+        nextState = 'DISABLED';
+      }
+
+      if (!wasEnabled && nextState === 'ENABLED' && soundEnabled) {
+        playEnableChime();
+      }
+      if (cycleChanged) {
+        setBanner(null);
+      }
+
+      return {
+        ...prev,
+        competitionId: state.competitionId ?? prev.competitionId,
+        competitionName: state.competitionName ?? prev.competitionName,
+        roundId: state.roundId ?? prev.roundId,
+        roundNumber: state.roundNumber ?? prev.roundNumber,
+        roundName: state.roundName ?? prev.roundName,
+        roundStatus: state.roundStatus ?? prev.roundStatus,
+        buzzerMode: state.buzzerMode ?? prev.buzzerMode,
+        maxAcceptedPresses: state.maxAcceptedPresses ?? prev.maxAcceptedPresses,
+        cycleNumber: state.cycleNumber ?? prev.cycleNumber,
+        globalBuzzerEnabled: state.buzzerEnabled,
+        autoLocked: state.autoLocked,
+        acceptedCountInCycle: state.acceptedCountInCycle ?? prev.acceptedCountInCycle,
+        buzzerState: nextState,
+        myPressSequence: cycleChanged || prev.roundId !== state.roundId ? null : prev.myPressSequence,
+        myPressTimestampDisplay: cycleChanged || prev.roundId !== state.roundId ? null : prev.myPressTimestampDisplay,
+        myLastEventId: cycleChanged || prev.roundId !== state.roundId ? null : prev.myLastEventId,
+      };
+    });
+  }, [loadDashboard, soundEnabled]);
+
   const { connected } = useWebSocket({
     token,
     isAdmin: false,
     activeRoundId: dashboard?.roundId ?? selectedRoundId,
-    onStateChange: () => {
-      loadDashboard(selectedRoundId);
-    },
-    onRoundChange: () => {
-      loadCompetitions();
-      loadDashboard(selectedRoundId);
+    onStateChange: applyLiveState,
+    onRoundChange: (msg) => {
+      if (msg && typeof msg.buzzerEnabled === 'boolean') {
+        applyLiveState(msg);
+      } else {
+        loadCompetitions();
+      }
     },
     onParticipantChange: (msg) => {
-      if (!msg?.userId || msg.userId === user?.id) {
-        loadDashboard(selectedRoundId);
+      // Only refetch when admin explicitly changes THIS student's status
+      if (
+        msg?.userId === user?.id &&
+        (msg.type === 'BLOCKED' || msg.type === 'ENABLED' || msg.type === 'APPROVED' || msg.type === 'REJECTED')
+      ) {
+        loadDashboard(selectedRoundIdRef.current);
       }
     },
     onNotification: (note) => {
-      if (note?.type === 'PRESS_ACCEPTED') {
+      if (!note) return;
+      if (note.type === 'PRESS_ACCEPTED') {
         setBanner({ type: 'success', text: note.message });
-      } else if (note?.type === 'PRESS_REJECTED' || note?.type === 'PARTICIPANT_BLOCKED') {
+      } else if (note.type === 'PRESS_REJECTED' || note.type === 'PARTICIPANT_BLOCKED') {
         setBanner({ type: 'error', text: note.message });
-      } else if (note?.message) {
+        if (note.type === 'PARTICIPANT_BLOCKED') {
+          setDashboard((prev) => (prev ? { ...prev, blocked: true, buzzerState: 'BLOCKED' } : prev));
+        }
+      } else if (note.type === 'PARTICIPANT_ENABLED') {
+        setBanner({ type: 'info', text: note.message });
+        setDashboard((prev) =>
+          prev
+            ? {
+                ...prev,
+                blocked: false,
+                buzzerState: note.buzzerState || (prev.globalBuzzerEnabled ? 'ENABLED' : 'DISABLED'),
+              }
+            : prev
+        );
+      } else if (note.message) {
         setBanner({ type: 'info', text: note.message });
       }
-      loadDashboard(selectedRoundId);
     },
   });
 
@@ -108,6 +238,14 @@ export function ParticipantDashboardPage() {
   const handlePressBuzzer = async () => {
     if (!dashboard?.roundId || pending) return;
     if (dashboard.buzzerState !== 'ENABLED') return;
+
+    // Instant tactile, visual, and audio reaction BEFORE network round-trip!
+    setPressFlash(true);
+    window.setTimeout(() => setPressFlash(false), 180);
+    if (soundEnabled) playClickSound();
+    if (typeof navigator !== 'undefined' && navigator.vibrate) {
+      navigator.vibrate(45);
+    }
 
     setPending(true);
     setBanner(null);
@@ -126,7 +264,21 @@ export function ParticipantDashboardPage() {
         if (soundEnabled) playBuzzerBeep(false);
         setBanner({ type: 'error', text: data.message });
       }
-      await loadDashboard(dashboard.roundId);
+
+      // Apply authoritative press result directly in memory (zero extra HTTP refetch!)
+      const ev: BuzzerEventDto | undefined = data.event;
+      setDashboard((prev) => {
+        if (!prev) return prev;
+        const alreadyInHistory = ev && prev.recentHistory.some((h) => h.eventId === ev.eventId);
+        return {
+          ...prev,
+          buzzerState: data.currentBuzzerState,
+          myPressSequence: data.accepted ? data.roundPressSequence ?? prev.myPressSequence : prev.myPressSequence,
+          myPressTimestampDisplay: data.accepted && ev ? ev.serverTimestampDisplay : prev.myPressTimestampDisplay,
+          myLastEventId: data.accepted && ev ? ev.eventId : prev.myLastEventId,
+          recentHistory: ev && !alreadyInHistory ? [ev, ...prev.recentHistory].slice(0, 25) : prev.recentHistory,
+        };
+      });
     } catch (err: any) {
       if (soundEnabled) playBuzzerBeep(false);
       setBanner({ type: 'error', text: err.response?.data?.message || 'Unable to submit buzzer press.' });
@@ -274,9 +426,11 @@ export function ParticipantDashboardPage() {
             onClick={handlePressBuzzer}
             disabled={effectiveState !== 'ENABLED'}
             aria-label="Press Buzzer"
-            className={`relative w-60 h-60 sm:w-72 sm:h-72 rounded-full flex flex-col items-center justify-center text-center transition-all duration-150 select-none font-extrabold tracking-wider border-8 ${
+            className={`relative w-60 h-60 sm:w-72 sm:h-72 rounded-full flex flex-col items-center justify-center text-center transition-transform duration-75 select-none font-extrabold tracking-wider border-8 ${
+              pressFlash ? 'scale-90 brightness-125' : ''
+            } ${
               effectiveState === 'ENABLED'
-                ? 'bg-gradient-to-b from-red-500 via-red-600 to-rose-800 border-red-400/70 text-white cursor-pointer active:scale-95 animate-pulse-red hover:brightness-110'
+                ? 'bg-gradient-to-b from-red-500 via-red-600 to-rose-800 border-red-400/70 text-white cursor-pointer active:scale-90 animate-pulse-red hover:brightness-110'
                 : effectiveState === 'PRESSED'
                 ? 'bg-gradient-to-b from-emerald-500 to-emerald-800 border-emerald-400/70 text-white cursor-default shadow-[0_0_60px_rgba(16,185,129,0.45)]'
                 : effectiveState === 'PENDING'

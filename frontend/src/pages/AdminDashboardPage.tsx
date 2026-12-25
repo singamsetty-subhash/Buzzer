@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Zap, LogOut, Power, PowerOff, RotateCcw, Users, Trophy, Activity, BarChart3,
   Clock, Search, CheckCircle, XCircle, Ban, ShieldCheck, History, ArrowUpDown, X,
@@ -7,7 +7,8 @@ import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useWebSocket } from '../hooks/useWebSocket';
 import {
-  AccountStatus, BuzzerEventDto, Competition, DashboardSummary, PageResponse, ParticipantRow, Round,
+  AccountStatus, BuzzerEventDto, Competition, DashboardSummary, GlobalBuzzerState,
+  PageResponse, ParticipantRow, Round,
 } from '../types';
 import {
   BuzzerStateBadge, ConnectionBadge, formatBuzzerMode, RegStatusBadge, RoundStatusBadge,
@@ -46,6 +47,7 @@ export function AdminDashboardPage() {
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const [busyControl, setBusyControl] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const debounceTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback((text: string, isError = false) => {
     setToast({ text, isError });
@@ -118,27 +120,87 @@ export function AdminDashboardPage() {
     loadParticipants();
   }, [loadDashboard, loadParticipants]);
 
+  const scheduleTableRefresh = useCallback(() => {
+    if (debounceTimerRef.current) window.clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = window.setTimeout(() => {
+      loadParticipants();
+      setRefreshSignal((s) => s + 1);
+    }, 350);
+  }, [loadParticipants]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current) window.clearTimeout(debounceTimerRef.current);
+    };
+  }, []);
+
+  const applyAdminState = useCallback((state: GlobalBuzzerState) => {
+    if (!state || typeof state.buzzerEnabled !== 'boolean') return;
+    setSummary((prev) => {
+      if (!prev) return prev;
+      const cycleChanged = prev.currentState?.roundId === state.roundId && state.cycleNumber !== prev.currentState?.cycleNumber;
+      return {
+        ...prev,
+        currentState: state,
+        firstPress: cycleChanged ? null : state.firstPress ?? prev.firstPress,
+        pressSequence: cycleChanged ? [] : prev.pressSequence,
+      };
+    });
+    setRounds((prev) =>
+      prev.map((r) =>
+        r.id === state.roundId
+          ? {
+              ...r,
+              buzzerEnabled: state.buzzerEnabled,
+              autoLocked: state.autoLocked,
+              cycleNumber: state.cycleNumber,
+              resetCount: state.resetCount,
+              status: state.roundStatus ?? r.status,
+            }
+          : r
+      )
+    );
+  }, []);
+
   const { connected } = useWebSocket({
     token,
     isAdmin: true,
     activeRoundId,
-    onStateChange: () => {
-      loadDashboard();
-      loadParticipants();
-      loadCompetitionsAndRounds(selectedCompId);
+    onStateChange: (state) => {
+      applyAdminState(state);
+      scheduleTableRefresh();
     },
-    onRoundChange: () => {
-      loadCompetitionsAndRounds(selectedCompId);
-      loadDashboard();
+    onRoundChange: (msg) => {
+      if (msg && typeof msg.buzzerEnabled === 'boolean') {
+        applyAdminState(msg);
+      } else {
+        loadCompetitionsAndRounds(selectedCompId);
+      }
     },
     onParticipantChange: () => {
-      loadDashboard();
-      loadParticipants();
+      scheduleTableRefresh();
     },
-    onEvent: () => {
-      loadDashboard();
-      loadParticipants();
-      setRefreshSignal((s) => s + 1);
+    onEvent: (ev: BuzzerEventDto) => {
+      if (!ev || !ev.eventId) return;
+      // Instant live leaderboard & counter update straight from WebSocket frame!
+      setSummary((prev) => {
+        if (!prev) return prev;
+        if (ev.roundId && prev.currentState?.roundId && ev.roundId !== prev.currentState.roundId) return prev;
+        const already = ev.acceptanceStatus === 'ACCEPTED' && prev.pressSequence.some((p) => p.eventId === ev.eventId);
+        const nextSeq =
+          ev.acceptanceStatus === 'ACCEPTED' && !already
+            ? [...prev.pressSequence, ev].sort((a, b) => (a.roundPressSequence ?? 9999) - (b.roundPressSequence ?? 9999))
+            : prev.pressSequence;
+        return {
+          ...prev,
+          totalBuzzerPresses: prev.totalBuzzerPresses + 1,
+          acceptedBuzzerPresses: prev.acceptedBuzzerPresses + (ev.acceptanceStatus === 'ACCEPTED' ? 1 : 0),
+          rejectedBuzzerPresses: prev.rejectedBuzzerPresses + (ev.acceptanceStatus === 'REJECTED' ? 1 : 0),
+          firstPress: prev.firstPress ?? (ev.acceptanceStatus === 'ACCEPTED' && ev.roundPressSequence === 1 ? ev : prev.firstPress),
+          pressSequence: nextSeq,
+        };
+      });
+      scheduleTableRefresh();
     },
   });
 
@@ -149,14 +211,15 @@ export function AdminDashboardPage() {
     }
     setBusyControl(true);
     try {
-      await api.post(`/admin/rounds/${activeRoundId}/buzzer/${action}`);
-      await refreshAll();
+      const { data } = await api.post<GlobalBuzzerState>(`/admin/rounds/${activeRoundId}/buzzer/${action}`);
+      applyAdminState(data);
+      scheduleTableRefresh();
       showToast(
         action === 'enable-all'
-          ? 'All eligible buzzers ENABLED!'
+          ? 'BUZZER STARTED — All participants enabled!'
           : action === 'disable-all'
-          ? 'All buzzers DISABLED (records preserved).'
-          : 'Round RESET — Buzzers kept disabled until activation.'
+          ? 'BUZZER STOPPED — All buzzers closed.'
+          : 'Round RESET — Buzzers kept stopped until started.'
       );
     } catch (err: any) {
       showToast(err.response?.data?.message || 'Action failed', true);
@@ -297,16 +360,16 @@ export function AdminDashboardPage() {
                 <button
                   disabled={busyControl || !activeRoundId}
                   onClick={() => handleGlobalAction('enable-all')}
-                  className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 disabled:opacity-40 text-white font-bold text-sm shadow-lg shadow-emerald-600/25 transition active:scale-95"
+                  className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 disabled:opacity-40 text-white font-extrabold text-sm shadow-lg shadow-emerald-600/25 transition active:scale-95"
                 >
-                  <Power className="w-4 h-4" /> ENABLE ALL
+                  <Power className="w-4 h-4" /> START BUZZER
                 </button>
                 <button
                   disabled={busyControl || !activeRoundId}
                   onClick={() => handleGlobalAction('disable-all')}
-                  className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-red-600 to-rose-700 hover:from-red-500 hover:to-rose-600 disabled:opacity-40 text-white font-bold text-sm shadow-lg shadow-red-600/25 transition active:scale-95"
+                  className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-red-600 to-rose-700 hover:from-red-500 hover:to-rose-600 disabled:opacity-40 text-white font-extrabold text-sm shadow-lg shadow-red-600/25 transition active:scale-95"
                 >
-                  <PowerOff className="w-4 h-4" /> DISABLE ALL
+                  <PowerOff className="w-4 h-4" /> STOP BUZZER
                 </button>
                 <button
                   disabled={busyControl || !activeRoundId}

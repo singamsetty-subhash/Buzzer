@@ -118,28 +118,55 @@ public class BuzzerEngineService {
             round.setLastEnabledAt(Instant.now());
             round = roundRepository.save(round);
 
-            // Ensure all approved participants have status rows
-            for (ParticipantProfile p : profileRepository.findByApprovalStatus(AccountStatus.APPROVED)) {
-                CompetitionParticipant cp = competitionService.enrollIfAbsent(comp, p.getUser());
-                ParticipantBuzzerStatus s = competitionService.ensureBuzzerStatus(comp.getId(), round.getId(), p.getUser().getId(), cp.isBlocked());
-                if (s.isBlocked() || cp.isBlocked()) {
-                    s.setBlocked(true);
-                    s.setBuzzerState(ParticipantBuzzerState.BLOCKED);
-                } else if (!s.isHasPressedInCycle()) {
-                    s.setBuzzerState(ParticipantBuzzerState.ENABLED);
-                }
-                buzzerStatusRepository.save(s);
+            // Batch-load approved profiles, existing enrollments, and existing statuses (eliminates N+1 queries)
+            List<ParticipantProfile> approvedProfiles = profileRepository.findByApprovalStatus(AccountStatus.APPROVED);
+            Map<Long, CompetitionParticipant> existingCp = new HashMap<>();
+            for (CompetitionParticipant cp : compParticipantRepository.findByCompetitionId(comp.getId())) {
+                existingCp.put(cp.getUser().getId(), cp);
+            }
+            Map<Long, ParticipantBuzzerStatus> existingStatus = new HashMap<>();
+            for (ParticipantBuzzerStatus s : buzzerStatusRepository.findByRoundId(round.getId())) {
+                existingStatus.put(s.getUserId(), s);
             }
 
-            buzzerStatusRepository.bulkUpdateUnblockedUnpressedState(round.getId(), ParticipantBuzzerState.ENABLED);
+            List<CompetitionParticipant> newEnrollments = new ArrayList<>();
+            List<ParticipantBuzzerStatus> newStatuses = new ArrayList<>();
+            for (ParticipantProfile p : approvedProfiles) {
+                Long uid = p.getUser().getId();
+                CompetitionParticipant cp = existingCp.get(uid);
+                boolean isBlocked = cp != null && cp.isBlocked();
+                if (cp == null) {
+                    cp = new CompetitionParticipant();
+                    cp.setCompetition(comp);
+                    cp.setUser(p.getUser());
+                    cp.setEnrollmentStatus(AccountStatus.APPROVED);
+                    cp.setBlocked(false);
+                    newEnrollments.add(cp);
+                }
+                if (!existingStatus.containsKey(uid)) {
+                    ParticipantBuzzerStatus s = new ParticipantBuzzerStatus();
+                    s.setCompetitionId(comp.getId());
+                    s.setRoundId(round.getId());
+                    s.setUserId(uid);
+                    s.setBlocked(isBlocked);
+                    s.setBuzzerState(isBlocked ? ParticipantBuzzerState.BLOCKED : ParticipantBuzzerState.ENABLED);
+                    newStatuses.add(s);
+                }
+            }
+            if (!newEnrollments.isEmpty()) compParticipantRepository.saveAll(newEnrollments);
+            if (!newStatuses.isEmpty()) buzzerStatusRepository.saveAll(newStatuses);
 
-            auditService.recordAdminAction(adminId, adminName, comp.getId(), round.getId(), null,
-                    AdminActionType.ENABLE_ALL, "Enabled all eligible buzzers for Round " + round.getRoundNumber() + " (cycle " + round.getCycleNumber() + ")");
+            Long compId = comp.getId();
+            buzzerStatusRepository.bulkUpdateUnblockedUnpressedState(round.getId(), ParticipantBuzzerState.ENABLED);
+            Competition freshComp = competitionRepository.findById(compId).orElse(comp);
+
+            auditService.recordAdminAction(adminId, adminName, compId, round.getId(), null,
+                    AdminActionType.ENABLE_ALL, "Started buzzers for Round " + round.getRoundNumber() + " (cycle " + round.getCycleNumber() + ")");
 
             long accepted = eventRepository.countByRoundIdAndCycleNumberAndAcceptanceStatus(
                     round.getId(), round.getCycleNumber(), AcceptanceStatus.ACCEPTED);
             BuzzerEvent first = findFirstPress(round.getId(), round.getCycleNumber());
-            return new TxResult(BuzzerMapper.toStateMessage(comp, round, accepted, first));
+            return new TxResult(BuzzerMapper.toStateMessage(freshComp, round, accepted, first));
         }));
 
         broadcastStateAndParticipants(result.state(), "ENABLE_ALL");
@@ -196,7 +223,6 @@ public class BuzzerEngineService {
         }));
 
         broadcastStateAndParticipants(state, "RESET_ROUND");
-        broadcaster.broadcast("/topic/buzzer/round", state);
         return state;
     }
 
@@ -354,10 +380,10 @@ public class BuzzerEngineService {
             // Capture exact server receive instant immediately upon entering authoritative critical section
             PrecisionTimestamp receivedAt = PrecisionTimestamp.now();
 
-            User user = userRepository.findById(userId)
-                    .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "Participant not found"));
+            // Profile eagerly loads User, avoiding an extra DB round-trip
             ParticipantProfile profile = profileRepository.findByUserId(userId)
                     .orElseThrow(() -> new ApiException(HttpStatus.FORBIDDEN, "PROFILE_REQUIRED", "Only registered participants can press the buzzer"));
+            User user = profile.getUser();
             Round round = competitionService.getRoundOrThrow(req.roundId());
             Competition comp = round.getCompetition();
 
@@ -395,8 +421,9 @@ public class BuzzerEngineService {
                     .map(BuzzerSession::getWsSessionId)
                     .orElse(null);
 
-            long acceptedCount = eventRepository.countByRoundIdAndCycleNumberAndAcceptanceStatus(
-                    round.getId(), round.getCycleNumber(), AcceptanceStatus.ACCEPTED);
+            // Reuse single max-sequence query for both accepted count check and next round press sequence
+            int maxRoundSeq = eventRepository.findMaxRoundPressSequence(round.getId(), round.getCycleNumber());
+            long acceptedCount = maxRoundSeq;
 
             // 2. Authoritative eligibility checks
             String rejectionReason = null;
@@ -412,9 +439,7 @@ public class BuzzerEngineService {
                 rejectionReason = "ROUND_AUTO_LOCKED";
             } else if (!round.isBuzzerEnabled()) {
                 rejectionReason = "BUZZER_DISABLED";
-            } else if (pStatus.isHasPressedInCycle() ||
-                    eventRepository.existsByRoundIdAndCycleNumberAndUserIdAndAcceptanceStatus(
-                            round.getId(), round.getCycleNumber(), userId, AcceptanceStatus.ACCEPTED)) {
+            } else if (pStatus.isHasPressedInCycle()) {
                 rejectionReason = "DUPLICATE_PRESS_IN_ROUND";
             } else if (round.getBuzzerMode() == BuzzerMode.FIRST_PRESS_AUTO_LOCK && acceptedCount >= 1) {
                 rejectionReason = "ROUND_AUTO_LOCKED";
@@ -473,7 +498,7 @@ public class BuzzerEngineService {
             }
 
             // 4. ACCEPTED press!
-            int roundSeq = eventRepository.findMaxRoundPressSequence(round.getId(), round.getCycleNumber()) + 1;
+            int roundSeq = maxRoundSeq + 1;
             event.setAcceptanceStatus(AcceptanceStatus.ACCEPTED);
             event.setRoundPressSequence(roundSeq);
             event.setAcceptedUniqueKey(round.getId() + ":" + round.getCycleNumber() + ":" + userId);
@@ -767,23 +792,27 @@ public class BuzzerEngineService {
                     s.setUserId(userId);
                     return s;
                 });
+        boolean statusChanged = session.getId() == null || session.getConnectionStatus() != status;
         if (wsSessionId != null) session.setWsSessionId(wsSessionId);
         session.setConnectionStatus(status);
         if (ip != null) session.setClientIp(ip);
         if (userAgent != null) session.setUserAgent(userAgent.length() > 250 ? userAgent.substring(0, 250) : userAgent);
         Instant now = Instant.now();
         if (status == ConnectionStatus.CONNECTED) {
-            session.setConnectedAt(now);
+            if (statusChanged) session.setConnectedAt(now);
             session.setLastHeartbeatAt(now);
         } else {
             session.setDisconnectedAt(now);
         }
         sessionRepository.save(session);
-        broadcaster.broadcast("/topic/buzzer/participants", Map.of(
-                "type", "CONNECTION_" + status.name(),
-                "roundId", round.getId(),
-                "userId", userId
-        ));
+        // Only broadcast when connection state genuinely flips (stops heartbeat broadcast storms)
+        if (statusChanged) {
+            broadcaster.broadcast("/topic/buzzer/participants", Map.of(
+                    "type", "CONNECTION_" + status.name(),
+                    "roundId", round.getId(),
+                    "userId", userId
+            ));
+        }
     }
 
     @Transactional

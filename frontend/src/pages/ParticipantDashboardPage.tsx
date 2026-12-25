@@ -147,10 +147,12 @@ export function ParticipantDashboardPage() {
         nextState = 'ENABLED';
       }
 
+      const shouldResetView = cycleChanged || prev.roundId !== state.roundId || !roundActive;
+
       if (!wasEnabled && nextState === 'ENABLED' && soundEnabled) {
         playEnableChime();
       }
-      if (cycleChanged || (!roundActive && prev.globalBuzzerEnabled)) {
+      if (shouldResetView && (prev.globalBuzzerEnabled || prev.myPressSequence != null || cycleChanged)) {
         setBanner(null);
       }
 
@@ -169,9 +171,10 @@ export function ParticipantDashboardPage() {
         autoLocked: state.autoLocked,
         acceptedCountInCycle: state.acceptedCountInCycle ?? prev.acceptedCountInCycle,
         buzzerState: nextState,
-        myPressSequence: cycleChanged || prev.roundId !== state.roundId ? null : prev.myPressSequence,
-        myPressTimestampDisplay: cycleChanged || prev.roundId !== state.roundId ? null : prev.myPressTimestampDisplay,
-        myLastEventId: cycleChanged || prev.roundId !== state.roundId ? null : prev.myLastEventId,
+        // Immediately clear previous press UI on STOP BUZZER or RESET ROUND (history table still preserved!)
+        myPressSequence: shouldResetView ? null : prev.myPressSequence,
+        myPressTimestampDisplay: shouldResetView ? null : prev.myPressTimestampDisplay,
+        myLastEventId: shouldResetView ? null : prev.myLastEventId,
       };
     });
   }, [loadDashboard, soundEnabled]);
@@ -473,8 +476,8 @@ export function ParticipantDashboardPage() {
             )}
           </button>
 
-          {/* Accepted Timestamp Confirmation (stays visible even after admin stops buzzer) */}
-          {dashboard?.myPressTimestampDisplay && (effectiveState === 'PRESSED' || effectiveState === 'DISABLED') && (
+          {/* Accepted Timestamp Confirmation */}
+          {dashboard?.myPressTimestampDisplay && effectiveState === 'PRESSED' && (
             <div className="mt-8 px-5 py-3 rounded-xl bg-navy-950/90 border border-emerald-500/30 text-center">
               <div className="text-[11px] uppercase tracking-wider text-slate-400">Official Server Receive Timestamp (UTC)</div>
               <div className="font-mono text-base sm:text-lg font-bold text-emerald-400 mt-0.5">

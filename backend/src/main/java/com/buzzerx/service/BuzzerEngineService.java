@@ -177,20 +177,29 @@ public class BuzzerEngineService {
         GlobalBuzzerStateMessage state = withRoundLock(roundId, () -> txTemplate.execute(status -> {
             Round round = competitionService.getRoundOrThrow(roundId);
             Competition comp = round.getCompetition();
+            int completedCycle = round.getCycleNumber();
+
+            // Read completed cycle summary before advancing cycle so admin still sees who won
+            long accepted = eventRepository.countByRoundIdAndCycleNumberAndAcceptanceStatus(
+                    round.getId(), completedCycle, AcceptanceStatus.ACCEPTED);
+            BuzzerEvent first = findFirstPress(round.getId(), completedCycle);
+
+            // Stop AND reset participant states for the next cycle while preserving all historical buzzer_events
+            round.setCycleNumber(completedCycle + 1);
             round.setBuzzerEnabled(false);
+            round.setAutoLocked(false);
             round.setLastDisabledAt(Instant.now());
             round = roundRepository.save(round);
 
             Long compId = comp.getId();
-            buzzerStatusRepository.bulkUpdateUnblockedUnpressedState(round.getId(), ParticipantBuzzerState.DISABLED);
+            buzzerStatusRepository.resetForNewCycle(round.getId());
             Competition freshComp = competitionRepository.findById(compId).orElse(comp);
 
             auditService.recordAdminAction(adminId, adminName, compId, round.getId(), null,
-                    AdminActionType.DISABLE_ALL, "Disabled all buzzers for Round " + round.getRoundNumber() + " (preserving accepted records)");
+                    AdminActionType.DISABLE_ALL, "Stopped buzzers and reset participant pages for Round "
+                            + round.getRoundNumber() + " (cycle " + completedCycle + " -> " + round.getCycleNumber()
+                            + ", historical events preserved)");
 
-            long accepted = eventRepository.countByRoundIdAndCycleNumberAndAcceptanceStatus(
-                    round.getId(), round.getCycleNumber(), AcceptanceStatus.ACCEPTED);
-            BuzzerEvent first = findFirstPress(round.getId(), round.getCycleNumber());
             return BuzzerMapper.toStateMessage(freshComp, round, accepted, first);
         }));
 

@@ -139,11 +139,15 @@ export function AdminDashboardPage() {
     setSummary((prev) => {
       if (!prev) return prev;
       const cycleChanged = prev.currentState?.roundId === state.roundId && state.cycleNumber !== prev.currentState?.cycleNumber;
+      const startingFresh = state.buzzerEnabled && !prev.currentState?.buzzerEnabled;
+      const clearLeaderboard = startingFresh || (cycleChanged && state.firstPress === null && state.acceptedCountInCycle === 0);
       return {
         ...prev,
         currentState: state,
-        firstPress: cycleChanged ? null : state.firstPress ?? prev.firstPress,
-        pressSequence: cycleChanged ? [] : prev.pressSequence,
+        // Keep the just-finished cycle winners visible when clicking STOP BUZZER;
+        // clear cleanly on RESET ROUND or when starting the next round!
+        firstPress: clearLeaderboard ? null : state.firstPress ?? prev.firstPress,
+        pressSequence: clearLeaderboard ? [] : prev.pressSequence,
       };
     });
     setRounds((prev) =>
